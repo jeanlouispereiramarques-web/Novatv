@@ -8,10 +8,13 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: 8.13 }
+        with: { gradle-version: 9.4.1 }
       - run: |
           unzip -oq nova-tv.zip
           unzip -oq ublock.xpi -d app/src/main/assets/ublock
+          sed -i 's/8\.13\.0/9.2.0/; s/; id("org.jetbrains.kotlin.android")[^}]*apply false//' build.gradle.kts
+          sed -i 's/; id("org.jetbrains.kotlin.android")//; s/compileSdk = 36/compileSdk = 37/; /kotlinOptions/d' app/build.gradle.kts
+          cat build.gradle.kts app/build.gradle.kts
           gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with: { name: NOVA-TV-apk, path: app/build/outputs/apk/release/*.apk }
