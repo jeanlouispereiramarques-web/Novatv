@@ -6,15 +6,193 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
+        with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: 9.4.1 }
-      - run: |
-          unzip -oq nova-tv.zip
-          unzip -oq ublock.xpi -d app/src/main/assets/ublock
-          sed -i 's/8\.13\.0/9.2.0/; s/2\.2\.20/2.4.21/' build.gradle.kts
-          sed -i 's/; id("org.jetbrains.kotlin.android")//; s/compileSdk = 36/compileSdk { version = release(37) { minorApiLevel = 2 } }/; s/latest\.release/162.0.20261218144139/; /kotlinOptions/d' app/build.gradle.kts
-          sed -i 's/  lint {/  androidResources { ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*~" }\n  lint {/' app/build.gradle.kts
-          gradle assembleRelease --no-daemon
+      - name: Source TV Akhi + NOVA TV
+        run: |
+          unzip -oq nova-tv.zip -d nova
+          git init -q akhi && cd akhi
+          git fetch -q --depth 1 https://github.com/halgurdh/tv-bro-no-ads d7f31fe3638912735ff8b8723e865870f8052bc3
+          git checkout -q FETCH_HEAD
+          cat > ../patch.py <<'PY'
+          import re, glob, shutil, os
+          def sub(path, old, new, count=1):
+              s = open(path, encoding='utf-8').read()
+              assert s.count(old) >= 1, (path, old)
+              open(path, 'w', encoding='utf-8').write(s.replace(old, new, count))
+          M = 'app/src/main/'
+          A = M + 'java/com/phlox/tvwebbrowser/activity/main/MainActivity.kt'
+          sub('app/build.gradle.kts', 'io.github.halgurdh.tvakhi', 'tv.nova')
+          sub('app/build.gradle.kts', 'versionCode = 69', 'versionCode = 101')
+          for f in glob.glob(M + 'res/values*/strings.xml'):
+              s = open(f, encoding='utf-8').read().replace('TV Akhi', 'NOVA TV')
+              open(f, 'w', encoding='utf-8').write(s)
+          N = '../nova/app/src/main/'
+          shutil.copy(N + 'assets/series.html', M + 'assets/series.html')
+          os.makedirs(M + 'res/mipmap-xxxhdpi', exist_ok=True)
+          shutil.copy(N + 'res/mipmap-xxxhdpi/ic.png', M + 'res/mipmap-xxxhdpi/nova_ic.png')
+          shutil.copy(N + 'res/drawable-xhdpi/banner.png', M + 'res/drawable-xhdpi/nova_banner.png')
+          shutil.copy(N + 'res/mipmap-xxxhdpi/ic.png', M + 'assets/pages/home/logo.png')
+          m = M + 'AndroidManifest.xml'
+          sub(m, '@drawable/ic_launcher', '@mipmap/nova_ic', -1)
+          sub(m, '@drawable/banner', '@drawable/nova_banner', -1)
+          # Menu : image fixe et assombrie de la page, sans la déplacer
+          sub(A, '.translationY(vb.rlActionBar.height.toFloat())\n                .setDuration(300)', '.translationY(0f)\n                .alpha(0.4f)\n                .setDuration(300)')
+          sub(A, 'vb.ivMiniatures.translationY = vb.rlActionBar.height.toFloat()', 'vb.ivMiniatures.translationY = 0f\n        vb.ivMiniatures.alpha = 1f')
+          # Second Retour : referme seulement le menu
+          s = open(A, encoding='utf-8').read()
+          s, n = re.subn(r'\} else if \(vb\.rlActionBar\.isVisible && tabsModel\.currentTab\.value\?\.webEngine\?\.canGoBack\(\) == true\) \{.*?goBack\(\)\s*(?=\} else \{)', '', s, flags=re.S)
+          assert n == 1
+          open(A, 'w', encoding='utf-8').write(s)
+          sub(A, 'setContentView(vb.root)', 'setContentView(vb.root)\n        assets.open("series.html").use { i -> java.io.File(filesDir, "series.html").outputStream().use { i.copyTo(it) } }')
+          D = glob.glob('app/gecko/src/main/java/com/phlox/tvwebbrowser/webengine/gecko/delegates/*Navigation*.kt')[0]
+          sub(D, 'val callback = webEngine.callback ?: return GeckoResult.deny()', '''val series = "file:///data/user/0/tv.nova/files/series.html"
+                  if (request.uri == "https://series.nova/") {
+                      session.loadUri(series)
+                      return GeckoResult.deny()
+                  }
+                  if (request.uri.startsWith(series)) return GeckoResult.allow()
+
+                  val callback = webEngine.callback ?: return GeckoResult.deny()''')
+          sub(M + 'assets/pages/home/index.html', '<div class="logo"></div>', '<div class="logo"></div>\n    <a href="https://series.nova/" style="display:block;width:320px;margin:12px auto;padding:18px;border:3px solid #22e4f5;border-radius:12px;background:#0e4f63;color:#fff;font:bold 22px sans-serif;text-align:center;text-decoration:none">&#9654; SERIES HTML</a>')
+          PY
+          python3 ../patch.py
+      - name: Lecteur personnalisé
+        env:
+          OS_KEY: "wiVCNtdpxnmLeHnTaRZ7yFEbsYsXdcS9"
+          OS_USER: "luvaze"
+          OS_PASS: "azerty"
+        run: |
+          cd akhi
+          X=app/src/main/assets/extensions/novaplayer
+          mkdir -p $X
+          cp ../desktop-custom-player.js $X/player.js
+          curl -fsSL https://cdn.jsdelivr.net/npm/hls.js@1.6.2/dist/hls.min.js -o $X/hls.js
+          echo 'window.__seriesQualityHls = window.Hls || globalThis.Hls;' >> $X/hls.js
+          python3 -c 'import json,os;print("const OS="+json.dumps({k:os.environ.get("OS_"+k.upper(),"") for k in ("key","user","pass")})+";")' > $X/config.js
+          cat > $X/manifest.json <<'E'
+          {"manifest_version":2,"name":"NOVA Player","version":"1.0",
+          "browser_specific_settings":{"gecko":{"id":"player@nova.tv"}},
+          "permissions":["<all_urls>"],
+          "background":{"scripts":["config.js","bg.js"]},
+          "content_scripts":[{"matches":["<all_urls>"],"js":["badge.js"],"all_frames":true,"run_at":"document_idle"}]}
+          E
+          cat > $X/badge.js <<'E'
+          (() => {
+            const deny = ['youtube.com','youtube-nocookie.com','twitch.tv','netflix.com','disneyplus.com','primevideo.com','amazon.com'];
+            if (deny.some(h => location.hostname === h || location.hostname.endsWith('.' + h))) return;
+            let badge, broker;
+            const api = () => window.__seriesCustomPlayer;
+            const hasVideo = () => [...document.querySelectorAll('video')].some(v => { const r = v.getBoundingClientRect(); return r.width * r.height > 24000; });
+            function startBroker() {
+              clearInterval(broker);
+              broker = setInterval(() => {
+                const s = api().drainRequests(4);
+                if (!s.active) { clearInterval(broker); if (document.fullscreenElement) document.exitFullscreen(); return; }
+                for (const req of s.requests)
+                  browser.runtime.sendMessage({ t: 'net', req })
+                    .catch(e => ({ error: e.message }))
+                    .then(r => api().completeRequest(req.id, r));
+              }, 500);
+            }
+            async function open() {
+              document.documentElement.requestFullscreen().catch(() => {});
+              try {
+                await browser.runtime.sendMessage({ t: 'inject' });
+                if (api().toggle().active) startBroker();
+              } catch (e) { badge.textContent = 'Lecteur : ' + e.message; }
+            }
+            setInterval(() => {
+              const show = hasVideo() && !(api() && api().active());
+              if (show && !badge) {
+                badge = document.createElement('button');
+                badge.textContent = '▶ Mon lecteur';
+                badge.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;padding:12px 18px;border:2px solid #22e4f5;border-radius:24px;background:#020817;color:#fff;font:bold 16px sans-serif;cursor:pointer';
+                badge.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(); });
+                document.documentElement.appendChild(badge);
+              }
+              if (badge) badge.style.display = show ? '' : 'none';
+            }, 2000);
+          })();
+          E
+          cat > $X/bg.js <<'E'
+          const API = 'https://api.opensubtitles.com/api/v1';
+          let token = null;
+          async function os(path, body) {
+            if (!OS.key) throw Error('Clé OpenSubtitles absente du build.');
+            const headers = { 'Api-Key': OS.key, 'Accept': 'application/json', 'X-User-Agent': 'NovaTV v1.0' };
+            if (token?.token) headers.Authorization = 'Bearer ' + token.token;
+            if (body) headers['Content-Type'] = 'application/json';
+            const r = await fetch(API + path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
+            if (!r.ok) throw Error('OpenSubtitles : erreur ' + r.status);
+            return r.json();
+          }
+          const ops = {
+            async login(force) {
+              if (!force && token && Date.now() - token.time < 20 * 3600e3) return token;
+              token = null;
+              let t = null;
+              if (OS.user && OS.pass) t = (await os('/login', { username: OS.user, password: OS.pass })).token;
+              else if (!OS.key) throw Error('Clé OpenSubtitles absente du build.');
+              return token = { token: t, name: t ? OS.user : 'sans compte', time: Date.now() };
+            },
+            search(query, lang, meta) {
+              const p = new URLSearchParams();
+              if (meta?.type === 'tv' && meta.season && meta.episode) {
+                p.set('query', meta.title); p.set('season_number', meta.season); p.set('episode_number', meta.episode);
+              } else p.set('query', query);
+              if (lang && lang !== 'all') p.set('languages', lang);
+              p.sort();
+              return os('/subtitles?' + p);
+            },
+            async download(id) {
+              const d = await os('/download', { file_id: Number(id) });
+              const r = await fetch(d.link);
+              if (!r.ok) throw Error('Sous-titre indisponible.');
+              return { text: await r.text(), name: d.file_name };
+            }
+          };
+          async function net(q) {
+            if (q.service === 'opensubtitles') {
+              if (!Object.hasOwn(ops, q.operation)) throw Error('Opération inconnue.');
+              return { status: 200, text: JSON.stringify(await ops[q.operation](...q.args)) };
+            }
+            if (!/^https?:/i.test(q.url)) throw Error('Adresse refusée.');
+            const headers = {};
+            for (const [k, v] of Object.entries(q.headers || {})) if (!/^(referer|origin|user-agent)$/i.test(k)) headers[k] = v;
+            const r = await fetch(q.url, { method: q.method, headers, body: q.data, credentials: 'omit' });
+            const out = { status: r.status, finalUrl: r.url };
+            if (q.responseType === 'arraybuffer') {
+              const b = new Uint8Array(await r.arrayBuffer()); let s = '';
+              for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+              out.base64 = btoa(s);
+            } else out.text = await r.text();
+            return out;
+          }
+          browser.runtime.onMessage.addListener((m, sender) => {
+            if (m.t === 'net') return net(m.req).catch(e => ({ error: e.message }));
+            if (m.t === 'inject') {
+              const o = { frameId: sender.frameId, runAt: 'document_idle' };
+              return browser.tabs.executeScript(sender.tab.id, { ...o, file: 'hls.js' })
+                .then(() => browser.tabs.executeScript(sender.tab.id, { ...o, file: 'player.js' }))
+                .then(() => true);
+            }
+          });
+          E
+          python3 - <<'E'
+          import glob
+          p=glob.glob('app/gecko/src/main/java/com/phlox/tvwebbrowser/webengine/gecko/GeckoWebEngine.kt')[0]
+          s=open(p).read(); a='val webExtInstallResult = if'; assert a in s
+          s=s.replace(a,'runtime.webExtensionController.ensureBuiltIn("resource://android/assets/extensions/novaplayer/", "player@nova.tv")\n\n                '+a,1)
+          open(p,'w').write(s)
+          E
+      - name: Compiler
+        working-directory: akhi
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/nova/app/nova.jks
+          KEYSTORE_PASSWORD: novatv123
+          KEY_ALIAS: nova
+          KEY_PASSWORD: novatv123
+        run: ./gradlew assembleFossGeckoIncludedRelease -PenableAbiSplits --no-daemon
       - uses: actions/upload-artifact@v4
-        with: { name: NOVA-TV-apk, path: app/build/outputs/apk/release/*.apk }
+        with: { name: NOVA-TV-apk, path: akhi/app/build/outputs/apk/**/*.apk }
